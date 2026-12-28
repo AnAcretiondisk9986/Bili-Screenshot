@@ -9,12 +9,76 @@
   <header>
     <img src="../icons/icon48.png" alt="logo" width="24" height="24" />
     <span class="title">Bili Screenshot - 截图历史</span>
+    <button type="button" id="backBtn" class="btn" hidden>← 返回</button>
+    <button type="button" id="selectBtn" class="btn" hidden>选择</button>
+    <button type="button" id="cancelSelBtn" class="btn" hidden>取消选择</button>
     <button type="button" id="clearBtn" class="clear-btn">清空记录</button>
   </header>
+
   <main>
-    <ul id="history"></ul>
-    <p id="empty" class="empty">暂无截图记录<br /><span>在 B 站视频页按快捷键截图后，记录会显示在这里。</span></p>
+    <div class="filters" id="filters">
+      <input type="search" id="search" placeholder="搜索标题、BV 号、文件名或日期" aria-label="搜索截图" />
+      <select id="typeFilter" aria-label="筛选截图类型">
+        <option value="">全部类型</option>
+        <option value="screenshot">普通截图</option>
+        <option value="burst">连拍</option>
+        <option value="stitch">拼接长图</option>
+      </select>
+      <button class="btn" id="resetFilters">重置筛选</button>
+      <span class="muted" id="results" role="status"></span>
+    </div>
+    <!-- 集合视图：按视频分组 -->
+    <section id="groupsView">
+      <p class="view-hint">按视频分组展示，点击集合查看匹配的截图；进入集合后可勾选多张拼接台词长图。</p>
+      <div id="groups" class="groups"></div>
+    </section>
+
+    <!-- 详情视图：某一视频的全部截图 -->
+    <section id="groupView" hidden>
+      <div class="detail-head">
+        <h2 id="detailTitle"></h2>
+        <span id="detailMeta" class="muted"></span>
+      </div>
+      <div id="selBar" class="sel-bar" hidden>
+        <button type="button" id="selAllBtn" class="btn mini">全选</button>
+        <span id="selCount" class="muted">已选 0 张</span>
+        <span class="ratio-group" title="拼接时，后续每张截图只截取画面底部该比例的字幕区域">
+          台词区比例
+          <input type="range" id="ratioRange" min="10" max="50" step="5" value="20" />
+          <span id="ratioVal">20</span>%
+        </span>
+        <select id="order" aria-label="拼接顺序">
+          <option value="time">按截图时间从早到晚</option>
+          <option value="manual">按勾选顺序</option>
+          <option value="reverse">按截图时间从晚到早</option>
+        </select>
+        <span class="spacer"></span>
+        <button type="button" id="delSelBtn" class="btn danger" disabled>删除选中</button>
+        <button type="button" id="stitchBtn" class="btn primary" disabled>拼接台词长图</button>
+      </div>
+      <p class="view-hint sel-hint" id="selHint">右上角数字代表拼接顺序。第 1 张保留完整画面，后续只截取底部台词区。标有「–」的记录没有原图，可删除但不会参与拼接。</p>
+      <ul id="shots" class="shots"></ul>
+      <p id="detailEmpty" class="empty" hidden>该集合暂无记录</p>
+    </section>
+
+    <p id="empty" class="empty" hidden>暂无截图记录<br /><span>在 B 站视频页按快捷键截图后，记录会显示在这里。</span></p>
   </main>
+
+  <!-- 大图预览 / 拼接预览 -->
+  <div id="modal" class="modal" hidden>
+    <div class="modal-box">
+      <h3 id="modalTitle">预览</h3>
+      <p id="modalMsg" class="muted"></p>
+      <div class="modal-body"><img id="modalImg" alt="预览" /></div>
+      <div class="modal-actions">
+        <button type="button" id="previous" class="btn" hidden>← 上一张</button>
+        <button type="button" id="next" class="btn" hidden>下一张 →</button>
+        <button type="button" id="saveStitchBtn" class="btn primary" hidden>保存长图</button>
+        <button type="button" id="closeModalBtn" class="btn">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <script src="history.js"></script>
 </body>
 </html>

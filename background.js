@@ -3,6 +3,7 @@
 //       文件名/路径模板渲染、历史记录、通知与连拍控制。
 
 "use strict";
+importScripts("paths.js");
 
 // ---------- 默认设置 ----------
 
@@ -14,6 +15,8 @@ const DEFAULT_COPY_SHORTCUT = IS_MAC
 
 const DEFAULTS = {
   savePath: "BiliScreenshots/{date}/", // 下载目录内相对路径，支持 {date}
+  burstPathLinked: false,
+  stitchPathLinked: false,
   burstPath: "BiliScreenshots/burst/", // 连拍单独保存路径（第三层），支持 {date}
   format: "jpeg",                      // jpeg | png
   jpegQuality: 90,                     // 1-100
@@ -28,6 +31,9 @@ const DEFAULTS = {
   shortcutBurst: { ctrl: true, shift: true, alt: false, meta: false, code: "KeyX" },
   shortcutCopy: DEFAULT_COPY_SHORTCUT,
   copyAlsoSave: false,                 // 复制到剪贴板时同时保存文件
+  // ---- 台词长图拼接 ----
+  stitchPath: "BiliScreenshots/stitch/", // 拼接长图保存目录
+  stitchRatio: 20,                     // 台词区域占画面高度的百分比（10-50）
 };
 
 async function getSettings() {
@@ -38,55 +44,6 @@ async function getSettings() {
 // ---------- 工具 ----------
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function pad2(n) {
-  return String(n).padStart(2, "0");
-}
-
-function sanitize(str) {
-  return String(str)
-    .replace(/[\\/:*?"<>|\r\n]+/g, "_")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 100);
-}
-
-function buildFilename(settings, info, width, height) {
-  const now = new Date();
-  const vars = {
-    date: `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`,
-    time: `${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`,
-    bvid: info.bvid || "BV",
-    title: sanitize(info.title || "bilibili"),
-    progress: info.progress || "00_00_00",
-    duration: info.duration || "00_00_00",
-    width: width || 0,
-    height: height || 0,
-  };
-  const ext = settings.format === "png" ? "png" : "jpg";
-  let name = settings.filenameTemplate.replace(/\{(\w+)\}/g, (m, k) =>
-    vars[k] !== undefined ? String(vars[k]) : ""
-  );
-  name = sanitize(name) || `screenshot_${vars.time}`;
-  return `${name}.${ext}`;
-}
-
-function buildPath(template, filename) {
-  const now = new Date();
-  const vars = {
-    date: `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`,
-    time: `${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`,
-  };
-  const rendered = template.replace(/\{(\w+)\}/g, (m, k) =>
-    vars[k] !== undefined ? String(vars[k]) : ""
-  );
-  const segs = rendered
-    .split(/[\\/]+/)
-    .map((s) => sanitize(s))
-    .filter(Boolean)
-    .filter((s) => s !== "." && s !== "..");
-  return [...segs, filename].join("/");
-}
 
 function formatSize(bytes) {
   if (bytes >= 1024 * 1024) return (bytes / 1024 / 1024).toFixed(2) + " MB";
@@ -157,6 +114,17 @@ function waitForDownload(id, timeoutMs = 20000) {
   });
 }
 
+// 浏览器会为同名文件追加序号。只读取最终文件名，不把本机绝对目录写入历史。
+async function completedDownload(downloadId, requested, fallback = false) {
+  let path = requested;
+  try {
+    const [entry] = await chrome.downloads.search({ id: downloadId });
+    const basename = entry?.filename?.split(/[\\/]/).pop();
+    if (basename) path = requested.slice(0, requested.lastIndexOf("/") + 1) + basename;
+  } catch { /* 用户已清空下载记录时仍保留请求路径 */ }
+  return { ok: true, path, downloadId, fallback };
+}
+
 async function downloadFile({ url, filename }) {
   let id;
   try {
@@ -173,7 +141,7 @@ async function downloadFile({ url, filename }) {
   if (id == null) return { ok: true, path: filename };
 
   const res = await waitForDownload(id);
-  if (res.ok) return { ok: true, path: filename };
+  if (res.ok) return completedDownload(id, filename);
 
   // 文件系统类错误（macOS 上常见目录创建失败/权限不足，即 FILE_* 中断）
   // 且路径含子目录 → 降级到下载根目录重试一次。
@@ -194,7 +162,7 @@ async function downloadFile({ url, filename }) {
     }
     if (id2 == null) return { ok: true, path: flat, fallback: true };
     const res2 = await waitForDownload(id2);
-    if (res2.ok) return { ok: true, path: flat, fallback: true };
+    if (res2.ok) return completedDownload(id2, flat, true);
     return { ok: false, error: res2.error, path: null, fallback: true };
   }
   return { ok: false, error: res.error, path: null };
@@ -225,15 +193,74 @@ chrome.alarms.onAlarm.addListener((a) => {
 });
 
 // ---------- 历史记录 ----------
+// 结构：history 数组只存元数据（轻量，集合视图/列表直接读）；
+//       全尺寸图像 dataUrl 单独存为顶层 key img_<id>（单张独立写入），
+//       仅拼接/大图预览时按需读取，避免每次截图整体重写大对象。
+// 条目：{ id, ts, filename, size, thumb, hasImage, type, bvid, title, width, height }
+//       type: "screenshot" | "recording" | "stitch"
 
 const HISTORY_LIMIT = 100;
 
+function newHistoryId() {
+  return `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+// 历史仅用于拼接，统一压成 JPEG q92 全尺寸，控制 storage 体积
+async function compressForHistory(dataUrl) {
+  try {
+    if (!/^data:image\/png/i.test(dataUrl)) return dataUrl; // jpeg 原样存
+    const bmp = await createImageBitmap(await (await fetch(dataUrl)).blob());
+    const c = new OffscreenCanvas(bmp.width, bmp.height);
+    c.getContext("2d").drawImage(bmp, 0, 0);
+    const blob = await c.convertToBlob({ type: "image/jpeg", quality: 0.92 });
+    bmp.close && bmp.close();
+    return await blobToDataUrl(blob);
+  } catch (e) {
+    return dataUrl;
+  }
+}
+
 async function saveHistory(item) {
-  const data = await chrome.storage.local.get("history");
-  const list = data.history || [];
+  item.id = item.id || newHistoryId();
+  item.type = item.type || "screenshot";
+  let imageUrl = null;
+  if (item.dataUrl) {
+    imageUrl = await compressForHistory(item.dataUrl);
+    item.hasImage = true;
+  } else {
+    item.hasImage = !!item.hasImage;
+  }
+  delete item.dataUrl;
+  const { history: list = [] } = await chrome.storage.local.get("history");
   list.unshift(item);
-  if (list.length > HISTORY_LIMIT) list.length = HISTORY_LIMIT;
+  const removeKeys = [];
+  while (list.length > HISTORY_LIMIT) {
+    const old = list.pop();
+    if (old && old.id) removeKeys.push("img_" + old.id);
+  }
+  // history 数组与图像分开写：图像按独立 key（img_<id>）单张写入，
+  // 避免每次截图整体序列化上百 MB 的图像对象
+  const patch = { history: list };
+  if (imageUrl) patch["img_" + item.id] = imageUrl;
+  await chrome.storage.local.set(patch);
+  if (removeKeys.length) await chrome.storage.local.remove(removeKeys);
+}
+
+async function deleteHistory(ids) {
+  const data = await chrome.storage.local.get("history");
+  const list = (data.history || []).filter((it) => !ids.includes(it.id));
+  const removeKeys = ids.map((id) => "img_" + id);
   await chrome.storage.local.set({ history: list });
+  if (removeKeys.length) await chrome.storage.local.remove(removeKeys);
+  return { ok: true };
+}
+
+async function clearHistory() {
+  const data = await chrome.storage.local.get(null);
+  const keys = Object.keys(data).filter((k) => k.startsWith("img_"));
+  await chrome.storage.local.set({ history: [] });
+  if (keys.length) await chrome.storage.local.remove(keys);
+  return { ok: true };
 }
 
 // ---------- 与 content script 协作 ----------
@@ -415,9 +442,7 @@ async function captureOnce(opts = {}) {
     height = shot.height;
   }
 
-  const filename = buildFilename(settings, resp, width, height);
-  const pathTpl = opts.pathOverride || settings.savePath;
-  const fullPath = buildPath(pathTpl, filename);
+  const fullPath = outputPath(settings, opts.burst ? "burstPath" : "savePath", resp, width, height);
 
   const dl = await downloadFile({ url: dataUrl, filename: fullPath });
   if (!dl.ok) {
@@ -437,8 +462,13 @@ async function captureOnce(opts = {}) {
   await saveHistory({
     ts: Date.now(),
     filename: savedPath,
+    downloadId: dl.downloadId,
+    seconds: resp.seconds,
+    part: resp.part,
+    type: opts.burst ? "burst" : "screenshot",
     size,
     thumb,
+    dataUrl,
     bvid: resp.bvid || "",
     title: resp.title || "",
     width,
@@ -487,7 +517,7 @@ async function toggleBurst() {
   // 连拍期间全部静默，结束后统一汇总通知，避免每张弹提示
   for (let i = 0; i < count; i++) {
     if (!(await isBurstActive())) break;
-    const ok = await captureOnce({ silent: true, pathOverride: s.burstPath });
+    const ok = await captureOnce({ silent: true, burst: true });
     if (ok) saved++;
     if (i < count - 1) {
       if (!(await isBurstActive())) break;
@@ -501,6 +531,38 @@ async function toggleBurst() {
   } else {
     await notifyUser("连拍失败", "未保存任何图片，请检查是否在 B 站视频页");
   }
+}
+
+// ---------- 台词长图拼接：保存 ----------
+// history 页面拼接完成后把成图 dataUrl 发来，按 stitchPath 保存并记入历史
+
+async function saveStitch(msg) {
+  const settings = await getSettings();
+  const info = {
+    bvid: msg.bvid || "",
+    title: msg.title || "",
+    progress: "00_00_00",
+    duration: "00_00_00",
+  };
+  const fullPath = outputPath(settings, "stitchPath", info, msg.width, msg.height);
+
+  const dl = await downloadFile({ url: msg.dataUrl, filename: fullPath });
+  if (dl.ok) {
+    await saveHistory({
+      ts: Date.now(),
+      filename: dl.path,
+      downloadId: dl.downloadId,
+      size: Math.round(msg.dataUrl.length * 3 / 4),
+      thumb: msg.thumb || null,
+      type: "stitch",
+      bvid: msg.bvid || "",
+      title: msg.title || "",
+      width: msg.width || 0,
+      height: msg.height || 0,
+    });
+    return { ok: true, path: dl.path, ratio: settings.stitchRatio };
+  }
+  return { ok: false, error: dl.error || "保存失败", path: dl.path || null };
 }
 
 // ---------- 命令入口 ----------
@@ -539,6 +601,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     copyOnce().catch((e) => console.error(e));
     sendResponse({ ok: true });
   }
+
+  // ---- 历史页操作（history.html → background） ----
+  if (msg && msg.type === "history-delete") {
+    deleteHistory(msg.ids || [])
+      .then(sendResponse)
+      .catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+    return true;
+  }
+  if (msg && msg.type === "history-clear") {
+    clearHistory()
+      .then(sendResponse)
+      .catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+    return true;
+  }
+  if (msg && msg.type === "save-stitch") {
+    saveStitch(msg)
+      .then(sendResponse)
+      .catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+    return true; // 异步响应
+  }
 });
 
 async function testSave() {
@@ -562,8 +644,7 @@ async function testSave() {
     quality: isPng ? undefined : Math.min(1, Math.max(0.05, s.jpegQuality / 100)),
   });
   const dataUrl = await blobToDataUrl(blob);
-  const filename = buildFilename(s, { title: "test", bvid: "", progress: "00_00_00", duration: "00_00_00" }, 320, 180);
-  const fullPath = buildPath(s.savePath, filename);
+  const fullPath = outputPath(s, "savePath", { title: "test", bvid: "BVtest" }, 320, 180);
   const dl = await downloadFile({ url: dataUrl, filename: fullPath });
   return {
     ok: dl.ok,

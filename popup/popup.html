@@ -11,11 +11,27 @@
     <span class="title">Bili Screenshot</span>
   </header>
 
-  <p class="hint">页面内快捷键（可在设置页修改）：<br />
+  <section class="quick">
+    <div id="pageTitle">正在检测视频页面…</div>
+    <div class="quick-buttons">
+      <button id="capture" class="menu-btn primary" disabled>截图保存</button>
+      <button id="burst" class="menu-btn" disabled>连拍</button>
+      <button id="copy" class="menu-btn" disabled>复制画面</button>
+    </div>
+    <div class="switches">
+      <label><input type="checkbox" id="includeDanmaku" disabled> 包含弹幕</label>
+      <label><input type="checkbox" id="copyAlsoSave" disabled> 复制时也保存</label>
+    </div>
+    <div id="feedback" role="status" hidden></div>
+  </section>
+  <details>
+  <summary>查看快捷键</summary>
+  <p class="hint" id="pageKeys">页面内快捷键（可在设置页修改）：<br />
     截图 <kbd id="scCapture">…</kbd> · 连拍 <kbd id="scBurst">…</kbd> · 复制 <kbd id="scCopy">…</kbd></p>
   <p class="hint">系统级快捷键（在浏览器"扩展快捷键"中修改）：<br />
     截图 <kbd id="sysCapture">…</kbd> · 连拍 <kbd id="sysBurst">…</kbd> · 复制 <kbd id="sysCopy">…</kbd></p>
 
+  </details>
   <div class="menu">
     <button type="button" id="historyBtn" class="menu-btn">截图历史</button>
     <button type="button" id="settingsBtn" class="menu-btn">设置</button>

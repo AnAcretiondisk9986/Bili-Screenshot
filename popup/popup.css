@@ -1,7 +1,7 @@
 * { box-sizing: border-box; }
 
 body {
-  width: 300px;
+  width: 332px;
   margin: 0;
   font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
   font-size: 13px;
@@ -41,7 +41,7 @@ kbd {
 .menu {
   padding: 12px;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   gap: 8px;
 }
 
@@ -58,3 +58,14 @@ kbd {
 .menu-btn:hover { background: #eaf6fb; }
 .menu-btn.primary { background: #00a1d6; color: #fff; }
 .menu-btn.primary:hover { background: #0088b8; }
+
+.menu-btn { flex: 1; }
+.quick { padding: 14px 12px 12px; }
+#pageTitle { color: #455667; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.quick-buttons, .switches { display: flex; gap: 8px; margin-top: 12px; }
+.switches { gap: 20px; color: #455667; }
+.switches label, summary { cursor: pointer; }
+.switches input { margin: 0; vertical-align: middle; accent-color: #0088b8; }
+summary { padding: 9px 12px; background: #f5f8fa; color: #516371; }
+.menu-btn:disabled { opacity: .55; cursor: default; }
+#feedback { margin-top: 8px; color: #a53732; }

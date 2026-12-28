@@ -12,6 +12,8 @@ const DEFAULT_COPY_SHORTCUT = IS_MAC
 
 const DEFAULTS = {
   savePath: "BiliScreenshots/{date}/",
+  burstPathLinked: false,
+  stitchPathLinked: false,
   burstPath: "BiliScreenshots/burst/",
   format: "jpeg",
   jpegQuality: 90,
@@ -26,6 +28,8 @@ const DEFAULTS = {
   shortcutBurst: { ctrl: true, shift: true, alt: false, meta: false, code: "KeyX" },
   shortcutCopy: DEFAULT_COPY_SHORTCUT,
   copyAlsoSave: false,
+  stitchPath: "BiliScreenshots/stitch/",
+  stitchRatio: 20,
 };
 
 // ---------- 快捷键格式化 ----------
@@ -103,8 +107,10 @@ const SC_MAP = {
 
 function readForm() {
   return {
-    savePath: $("savePath").value.trim() || DEFAULTS.savePath,
-    burstPath: $("burstPath").value.trim() || DEFAULTS.burstPath,
+    savePath: $("savePath").value.trim(),
+    burstPathLinked: $("burstPathLinked").checked,
+    stitchPathLinked: $("stitchPathLinked").checked,
+    burstPath: $("burstPath").value.trim(),
     format: document.querySelector('input[name="format"]:checked').value,
     jpegQuality: Number($("jpegQuality").value),
     includeDanmaku: $("includeDanmaku").checked,
@@ -118,11 +124,15 @@ function readForm() {
     shortcutBurst: window._scBurst || null,
     shortcutCopy: window._scCopy || null,
     copyAlsoSave: $("copyAlsoSave").checked,
+    stitchPath: $("stitchPath").value.trim(),
+    stitchRatio: Number($("stitchRatio").value) || 20,
   };
 }
 
 function fillForm(s) {
   $("savePath").value = s.savePath;
+  $("burstPathLinked").checked = s.burstPathLinked;
+  $("stitchPathLinked").checked = s.stitchPathLinked;
   $("burstPath").value = s.burstPath;
   const fmtEl = document.querySelector(`input[name="format"][value="${s.format}"]`);
   if (fmtEl) fmtEl.checked = true;
@@ -136,6 +146,9 @@ function fillForm(s) {
   $("useSystemNotification").checked = s.useSystemNotification;
   $("pageShortcutEnabled").checked = s.pageShortcutEnabled;
   $("copyAlsoSave").checked = !!s.copyAlsoSave;
+  $("stitchPath").value = s.stitchPath;
+  $("stitchRatio").value = s.stitchRatio;
+  $("stitchRatioVal").textContent = s.stitchRatio;
   window._scCapture = s.shortcutCapture || null;
   window._scBurst = s.shortcutBurst || null;
   window._scCopy = s.shortcutCopy || null;
@@ -153,9 +166,14 @@ function updateQualityRow() {
 }
 
 function updatePreview() {
-  const name = tplPreviewName() || "screenshot";
-  const ext = document.querySelector('input[name="format"]:checked').value === "png" ? "png" : "jpg";
-  $("preview").textContent = `${name}.${ext}`;
+  const settings = readForm();
+  const now = new Date();
+  const sample = Object.fromEntries(TPL_VARS.map(v => [v.key, v.example]));
+  $("preview").textContent = buildFilename(settings, sample, 1920, 1080, now);
+  for (const key of ["savePath", "burstPath", "stitchPath"]) {
+    const el = $(key + "Preview");
+    if (el) el.textContent = "示例 · 下载/" + outputPath(settings, key, sample, 1920, 1080, now);
+  }
 }
 
 function setStatus(msg, isError) {
@@ -329,18 +347,6 @@ function serializeModules() {
     .join("");
 }
 
-function tplPreviewName() {
-  return window._tplModules
-    .map((mod) => {
-      if (mod.type === "var") {
-        const v = TPL_VARS.find((x) => x.key === mod.value);
-        return v ? v.example : "";
-      }
-      return mod.value;
-    })
-    .join("");
-}
-
 function tplVarLabel(key) {
   const v = TPL_VARS.find((x) => x.key === key);
   return v ? v.label : key;
@@ -350,7 +356,12 @@ function renderLibrary() {
   const lib = $("tplLibrary");
   lib.innerHTML = "";
   for (const v of TPL_VARS) {
-    const chip = document.createElement("span");
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.addEventListener("click", () => {
+      window._tplModules.push({ type: "var", value: v.key });
+      renderModules();
+    });
     chip.className = "tpl-lib-chip";
     chip.textContent = v.label;
     chip.title = "示例：" + v.example;
@@ -469,6 +480,52 @@ function initTemplateBuilder() {
   });
 }
 
+function initPaths() {
+  for (const id of ["savePath", "burstPath", "stitchPath"]) {
+    const input = $(id);
+    input.placeholder = "下载根目录";
+    const actions = document.createElement("div");
+    actions.className = "path-actions";
+    const preview = document.createElement("div");
+    preview.className = "path-preview";
+    preview.id = id + "Preview";
+    const linked = $(id + "Linked");
+    linked?.addEventListener("change", refresh);
+    preview.setAttribute("aria-live", "polite");
+    input.after(actions, preview);
+
+    function action(label, getPath) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.onclick = () => {
+        input.value = getPath();
+        refresh();
+      };
+      actions.append(button);
+      return button;
+    }
+
+    const parts = () => input.value.trim().split(/[\\/]+/).map(s => s.trim()).filter(Boolean);
+    const isDate = s => /^\{(date|year|month|day)\}$/.test(s);
+    const base = () => parts().filter(s => !isDate(s)).map(s => s + "/").join("");
+    const toggle = action("", () => base() + (parts().some(isDate) ? "" : "{date}/"));
+    action("按年月分层", () => base() + "{year}/{month}/");
+    action("按视频标题", () => parts().filter(s => s !== "{title}" && s !== "{bvid}").concat("{title}", "").join("/"));
+    action("按 BV 号", () => parts().filter(s => s !== "{title}" && s !== "{bvid}").concat("{bvid}", "").join("/"));
+    action("下载根目录", () => "");
+    action("恢复默认", () => DEFAULTS[id]);
+
+    function refresh() {
+      toggle.textContent = parts().some(isDate) ? "去掉日期目录" : "按天分目录";
+      input.hidden = actions.hidden = !!linked?.checked;
+      updatePreview();
+    }
+    input.addEventListener("input", refresh);
+    refresh();
+  }
+}
+
 // ---------- 初始化 ----------
 
 async function init() {
@@ -485,9 +542,17 @@ async function init() {
   $("jpegQuality").addEventListener("input", () => {
     $("qualityVal").textContent = $("jpegQuality").value;
   });
-  $("savePath").addEventListener("input", updatePreview);
+  $("stitchRatio").addEventListener("input", () => {
+    $("stitchRatioVal").textContent = $("stitchRatio").value;
+  });
+  initPaths();
 
   initTemplateBuilder();
+  $("presets").addEventListener("click", (e) => {
+    if (!e.target.matches("button")) return;
+    window._tplModules = parseTemplateToModules(e.target.dataset.template || DEFAULTS.filenameTemplate);
+    renderModules();
+  });
 
   $("saveBtn").addEventListener("click", async () => {
     stopRecording();
@@ -504,7 +569,10 @@ async function init() {
     // 先保存当前表单，确保测试使用最新设置
     try {
       await chrome.storage.sync.set(readForm());
-    } catch (e) { /* 忽略 */ }
+    } catch (e) {
+      setStatus("设置保存失败，未开始测试：" + e.message, true);
+      return;
+    }
     $("testBtn").disabled = true;
     $("testBtn").textContent = "测试中…";
     try {

@@ -39,19 +39,67 @@
 
   // ---------- 弹幕层查找 ----------
 
-  function findDanmakuCanvas(video) {
-    // 播放器容器：新播放器 .bpx-player-container，旧播放器 .bilibili-player
-    const container =
-      video.closest(".bpx-player-container") ||
-      video.closest(".bilibili-player") ||
-      video.closest("[class*='player']") ||
-      document.body;
+  function playerOf(video) {
+    return video.closest(".bpx-player-container, .bilibili-player") ||
+      video.closest("[class*='player']") || document.body;
+  }
 
+  function isShown(el) {
+    if (el.checkVisibility) return el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const style = getComputedStyle(el);
+    return el.getClientRects().length > 0 && style.visibility === "visible" && style.opacity !== "0";
+  }
+
+  // 新版播放器的滚动、顶部和底部弹幕是独立 DOM 元素。
+  // 由页面坐标映射回视频像素，保留原帧分辨率，不截入播放器控件。
+  function paintTextDanmaku(ctx, video) {
+    const wrap = playerOf(video).querySelector(".bpx-player-row-dm-wrap");
+    if (!wrap || !isShown(wrap)) return false;
+    const box = video.getBoundingClientRect();
+    if (!box.width || !box.height) return false;
+    let sx = box.width / video.videoWidth, sy = box.height / video.videoHeight;
+    const fit = getComputedStyle(video).objectFit;
+    if (fit === "contain") sx = sy = Math.min(sx, sy);
+    if (fit === "cover") sx = sy = Math.max(sx, sy);
+    const left = box.left + (box.width - video.videoWidth * sx) / 2;
+    const top = box.top + (box.height - video.videoHeight * sy) / 2;
+    let painted = false;
+    ctx.save();
+    try {
+      ctx.scale(1 / sx, 1 / sy);
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      for (const node of wrap.querySelectorAll(".bili-danmaku-x-dm")) {
+        if (!isShown(node)) continue;
+        const rect = node.getBoundingClientRect();
+        if (!rect.width || !rect.height || rect.right <= box.left || rect.left >= box.right ||
+            rect.bottom <= box.top || rect.top >= box.bottom) continue;
+        const text = node.textContent.trim();
+        if (!text) continue;
+        const css = getComputedStyle(node);
+        ctx.font = css.fontWeight + " " + css.fontSize + " " + css.fontFamily;
+        ctx.globalAlpha = Number(css.opacity);
+        ctx.fillStyle = css.color;
+        ctx.lineWidth = Math.max(1, parseFloat(css.fontSize) / 10);
+        ctx.strokeStyle = css.textShadow.match(/rgba?\([^)]+\)/)?.[0] || "#222";
+        const x = rect.left - left, y = rect.top - top + rect.height / 2;
+        ctx.strokeText(text, x, y, rect.width);
+        ctx.fillText(text, x, y, rect.width);
+        painted = true;
+      }
+    } finally {
+      ctx.restore();
+    }
+    return painted;
+  }
+
+  function findDanmakuCanvas(video) {
+    const container = playerOf(video);
     // 1) 按已知类名匹配
     const byClass = container.querySelector(
       ".bpx-danmaku-canvas, .bilibili-danmaku-canvas, canvas[class*='danmaku'], canvas[class*='Danmaku']"
     );
-    if (byClass && byClass.width > 0) return byClass;
+    if (byClass instanceof HTMLCanvasElement && byClass.width && byClass.height && isShown(byClass)) return byClass;
 
     // 2) 兜底：画面尺寸与 video 显示尺寸接近、且非隐藏的 canvas
     const vw = video.clientWidth, vh = video.clientHeight;
@@ -84,7 +132,7 @@
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     ctx.drawImage(video, 0, 0, vw, vh);
 
-    if (includeDanmaku) {
+    if (includeDanmaku && !paintTextDanmaku(ctx, video)) {
       const dm = findDanmakuCanvas(video);
       if (dm) ctx.drawImage(dm, 0, 0, vw, vh);
     }
@@ -133,15 +181,12 @@
   let pendingRestore = null;
 
   // 隐藏/恢复弹幕层（视口捕获模式下控制是否带弹幕）
-  function setDanmakuVisible(video, visible) {
-    const dm = findDanmakuCanvas(video);
-    if (!dm) return false;
-    if (visible) {
-      dm.style.removeProperty("display");
-      dm.style.removeProperty("visibility");
-    } else {
-      dm.style.setProperty("display", "none", "important");
-    }
+  let hiddenLayer = null;
+  function hideDanmaku(video) {
+    const layer = playerOf(video).querySelector(".bpx-player-row-dm-wrap") || findDanmakuCanvas(video);
+    if (!layer || !isShown(layer)) return false;
+    hiddenLayer = { layer, value: layer.style.opacity, priority: layer.style.getPropertyPriority("opacity") };
+    layer.style.setProperty("opacity", "0", "important");
     return true;
   }
 
@@ -159,7 +204,7 @@
     };
     if (r.width < 2 || r.height < 2) return { ...r, invalid: true };
 
-    const hidden = includeDanmaku ? false : setDanmakuVisible(video, false);
+    const hidden = includeDanmaku ? false : hideDanmaku(video);
     if (hidden) {
       // 等浏览器完成一次合成，再让 background 去捕获
       await new Promise((res) => setTimeout(res, 120));
@@ -168,8 +213,11 @@
   }
 
   function restoreDanmaku() {
-    const v = findVideo();
-    if (v) setDanmakuVisible(v, true);
+    if (hiddenLayer) {
+      const { layer, value, priority } = hiddenLayer;
+      layer.style.setProperty("opacity", value, priority);
+      hiddenLayer = null;
+    }
     pendingRestore = null;
   }
 
@@ -197,6 +245,8 @@
       title: getVideoTitle(),
       bvid: getBvid(),
       progress: formatTime(video.currentTime),
+      seconds: Math.floor(video.currentTime),
+      part: Number(new URLSearchParams(location.search).get("p")) || 1,
       duration: formatTime(video.duration),
     };
 
@@ -236,7 +286,7 @@
           pendingRestore = setTimeout(restoreDanmaku, 20000); // 兜底恢复
         }
       });
-      return;
+      return true; // 异步视口捕获需要保持消息通道开启
     }
 
     sendResponse({ ok: false, reason: composed.reason || "no-video-data" });

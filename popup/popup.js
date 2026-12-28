@@ -100,3 +100,57 @@ document.getElementById("settingsBtn").addEventListener("click", () => {
 });
 
 init();
+
+async function initQuick() {
+  const el = id => document.getElementById(id);
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const bili = /^https:\/\/(?:[\w-]+\.)*bilibili\.com\//i.test(tab?.url || "");
+  const settings = await chrome.storage.sync.get({
+    includeDanmaku: true, copyAlsoSave: false, burstCount: 6, pageShortcutEnabled: true,
+  });
+  el("pageTitle").textContent = bili ? tab.title : "请先打开 B 站视频，再使用截图功能";
+  el("pageTitle").title = el("pageTitle").textContent;
+  el("pageKeys").hidden = !settings.pageShortcutEnabled;
+  el("capture").disabled = el("copy").disabled = !bili;
+
+  function updateBurst(state) {
+    el("burst").disabled = !bili && !state?.active;
+    el("burst").textContent = state?.active ? "停止连拍" : "连拍 " + settings.burstCount + " 张";
+  }
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.burstState) updateBurst(changes.burstState.newValue);
+  });
+  updateBurst((await chrome.storage.local.get("burstState")).burstState);
+
+  for (const key of ["includeDanmaku", "copyAlsoSave"]) {
+    const input = el(key);
+    input.disabled = false;
+    input.checked = settings[key];
+    input.onchange = async () => {
+      try {
+        await chrome.storage.sync.set({ [key]: input.checked });
+      } catch {
+        input.checked = !input.checked;
+        showError("设置未保存，请重试");
+      }
+    };
+  }
+  for (const action of ["capture", "burst", "copy"]) {
+    el(action).onclick = async () => {
+      try {
+        await chrome.runtime.sendMessage({ type: "trigger-" + action });
+        window.close();
+      } catch {
+        showError("无法连接扩展，请刷新后重试");
+      }
+    };
+  }
+}
+
+function showError(message) {
+  const feedback = document.getElementById("feedback");
+  feedback.hidden = false;
+  feedback.textContent = message;
+}
+
+initQuick().catch(() => showError("读取快捷操作失败，请重新打开扩展"));
